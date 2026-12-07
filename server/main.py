@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.browser import BrowserManager
 from core.config import load_port, save_port
 from core.downloader import DOWNLOAD_DIR, DownloadError, download
+from core.installer import InstallError, install_chrome
 from core.platforms import UnsupportedPlatformError, extract_urls, find_platform
 from core.platforms import douyin
 from core.tasks import task_store
@@ -23,7 +24,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 PARENT_WATCH_INTERVAL = 2.0
-CHROME_MISSING_MESSAGE = "未检测到 Chrome 浏览器，请先安装 Google Chrome"
+BROWSER_MISSING_MESSAGE = "未检测到 Chrome 或 Edge 浏览器"
 
 
 def _watch_parent() -> None:
@@ -146,7 +147,7 @@ def api_auth_status():
     try:
         return AuthStatusResponse(logged_in=douyin.login_status())
     except FileNotFoundError:
-        return AuthStatusResponse(logged_in=False, error=CHROME_MISSING_MESSAGE)
+        return AuthStatusResponse(logged_in=False, error=BROWSER_MISSING_MESSAGE)
     except Exception as e:
         logger.exception("检查登录态失败")
         return AuthStatusResponse(logged_in=False, error=f"浏览器启动失败：{e}")
@@ -157,10 +158,19 @@ def api_auth_login():
     try:
         return LoginResponse(opened=douyin.start_login())
     except FileNotFoundError:
-        raise HTTPException(status_code=503, detail=CHROME_MISSING_MESSAGE)
+        raise HTTPException(status_code=503, detail=BROWSER_MISSING_MESSAGE)
     except Exception as e:
         logger.exception("启动登录浏览器失败")
         raise HTTPException(status_code=500, detail=f"浏览器启动失败：{e}")
+
+
+@app.post("/api/browser/install", response_model=SuccessResponse)
+def api_install_browser():
+    try:
+        install_chrome()
+    except InstallError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return SuccessResponse(success=True)
 
 
 @app.post("/api/downloads", response_model=CreateDownloadsResponse)

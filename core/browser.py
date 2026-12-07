@@ -15,6 +15,27 @@ DEBUG_PORT = 9333
 
 STEALTH_INIT_JS = "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
 
+BROWSER_CANDIDATES = {
+    "darwin": [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ],
+    "win32": [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ],
+}
+
+
+def find_browser() -> str | None:
+    """按 Chrome → Edge 顺序查找可用浏览器。"""
+    for path in BROWSER_CANDIDATES.get(sys.platform, []):
+        if Path(path).exists():
+            return path
+    return None
+
 
 class BrowserManager:
     """管理本机 Chrome。同一 profile 同一时间只能存在一个实例。
@@ -41,6 +62,10 @@ class BrowserManager:
         co.set_load_mode("eager")
         co.set_local_port(DEBUG_PORT)
         co.set_user_data_path(str(PROFILE_DIR))
+
+        browser_path = find_browser()
+        if browser_path:
+            co.set_browser_path(browser_path)
 
         self.page = ChromiumPage(co)
         self.page.add_init_js(STEALTH_INIT_JS)

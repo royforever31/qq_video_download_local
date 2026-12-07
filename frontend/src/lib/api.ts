@@ -34,6 +34,9 @@ export const api = {
 
   login: () => request<{ opened: boolean }>("/auth/login", { method: "POST" }),
 
+  installBrowser: () =>
+    request<{ success: boolean }>("/browser/install", { method: "POST" }),
+
   createDownloads: (text: string) =>
     request<{ task_ids: number[] }>("/downloads", {
       method: "POST",

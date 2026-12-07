@@ -63,6 +63,7 @@ export default function Home() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [envError, setEnvError] = useState("");
+  const [installing, setInstalling] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [portText, setPortText] = useState("");
   const [settingsError, setSettingsError] = useState("");
@@ -139,6 +140,27 @@ export default function Home() {
     }
   };
 
+  const handleInstallBrowser = async () => {
+    setInstalling(true);
+    setError("");
+    try {
+      await api.installBrowser();
+      const res = await api.getAuthStatus();
+      if (res.error) {
+        setEnvError(res.error);
+        setLoggedIn(false);
+        return;
+      }
+      setEnvError("");
+      setLoggedIn(res.logged_in);
+      await loadTasks();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "安装失败");
+    } finally {
+      setInstalling(false);
+    }
+  };
+
   const handleDownload = async () => {
     if (!text.trim()) return;
     setSubmitting(true);
@@ -202,9 +224,12 @@ export default function Home() {
       </header>
 
       {envError && (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
-          {envError}
-        </p>
+        <div className="flex items-center justify-between gap-4 rounded-lg bg-red-50 px-3 py-2">
+          <span className="text-sm text-red-600">{envError}</span>
+          <Button onClick={handleInstallBrowser} disabled={installing}>
+            {installing ? "正在下载并安装…" : "安装 Chrome"}
+          </Button>
+        </div>
       )}
 
       <section className="flex flex-col gap-3">
