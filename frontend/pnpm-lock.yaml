@@ -22,10 +22,10 @@ importers:
         specifier: ^4
         version: 4.3.5
       '@tauri-apps/api':
-        specifier: ^2.11.0
+        specifier: 2.13.0
         version: 2.13.0
       '@tauri-apps/cli':
-        specifier: ^2.11.2
+        specifier: 2.13.0
         version: 2.13.0
       '@types/node':
         specifier: ^20
