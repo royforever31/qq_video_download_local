@@ -62,6 +62,7 @@ export default function Home() {
   const [loginPending, setLoginPending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [envError, setEnvError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [portText, setPortText] = useState("");
   const [settingsError, setSettingsError] = useState("");
@@ -80,7 +81,13 @@ export default function Home() {
       await initApiPort();
       for (let attempt = 0; attempt < 30; attempt++) {
         try {
-          setLoggedIn((await api.getAuthStatus()).logged_in);
+          const res = await api.getAuthStatus();
+          if (res.error) {
+            setEnvError(res.error);
+            setLoggedIn(false);
+            return;
+          }
+          setLoggedIn(res.logged_in);
           break;
         } catch {
           if (attempt === 29) {
@@ -193,6 +200,12 @@ export default function Home() {
           </Button>
         </div>
       </header>
+
+      {envError && (
+        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
+          {envError}
+        </p>
+      )}
 
       <section className="flex flex-col gap-3">
         <Textarea

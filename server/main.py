@@ -23,6 +23,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 PARENT_WATCH_INTERVAL = 2.0
+CHROME_MISSING_MESSAGE = "未检测到 Chrome 浏览器，请先安装 Google Chrome"
 
 
 def _watch_parent() -> None:
@@ -68,6 +69,7 @@ class TaskIdsRequest(BaseModel):
 
 class AuthStatusResponse(BaseModel):
     logged_in: bool
+    error: str | None = None
 
 
 class LoginResponse(BaseModel):
@@ -141,12 +143,24 @@ def _process_tasks(task_ids: list[int]) -> None:
 
 @app.get("/api/auth/status", response_model=AuthStatusResponse)
 def api_auth_status():
-    return AuthStatusResponse(logged_in=douyin.login_status())
+    try:
+        return AuthStatusResponse(logged_in=douyin.login_status())
+    except FileNotFoundError:
+        return AuthStatusResponse(logged_in=False, error=CHROME_MISSING_MESSAGE)
+    except Exception as e:
+        logger.exception("检查登录态失败")
+        return AuthStatusResponse(logged_in=False, error=f"浏览器启动失败：{e}")
 
 
 @app.post("/api/auth/login", response_model=LoginResponse)
 def api_auth_login():
-    return LoginResponse(opened=douyin.start_login())
+    try:
+        return LoginResponse(opened=douyin.start_login())
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail=CHROME_MISSING_MESSAGE)
+    except Exception as e:
+        logger.exception("启动登录浏览器失败")
+        raise HTTPException(status_code=500, detail=f"浏览器启动失败：{e}")
 
 
 @app.post("/api/downloads", response_model=CreateDownloadsResponse)

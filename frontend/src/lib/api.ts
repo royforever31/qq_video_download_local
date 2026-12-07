@@ -29,7 +29,8 @@ export async function focusMainWindow(): Promise<void> {
 }
 
 export const api = {
-  getAuthStatus: () => request<{ logged_in: boolean }>("/auth/status"),
+  getAuthStatus: () =>
+    request<{ logged_in: boolean; error?: string | null }>("/auth/status"),
 
   login: () => request<{ opened: boolean }>("/auth/login", { method: "POST" }),
 
