@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,9 +8,10 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
-import { api, focusMainWindow, initApiPort, type Task } from "@/lib/api";
+import { api, focusMainWindow, getVideoUrl, initApiPort, type Task } from "@/lib/api";
 
 const ACTIVE_STATUSES = ["queued", "parsing", "downloading"];
+const HISTORY_PAGE_SIZE = 50;
 
 const STATUS_LABEL: Record<string, string> = {
   queued: "排队中",
@@ -26,11 +27,34 @@ function statusVariant(status: string): "default" | "success" | "destructive" {
   return "default";
 }
 
-function TaskRow({ task }: { task: Task }) {
+function TaskRow({
+  task,
+  onPlay,
+  onError,
+}: {
+  task: Task;
+  onPlay: (task: Task) => void;
+  onError: (message: string) => void;
+}) {
   const title = task.title || task.source_url;
   const tooltip = task.error ? `${title}\n${task.error}` : title;
+  const canOpen = task.status === "success" && Boolean(task.file_path);
+
+  const handleReveal = async () => {
+    try {
+      await api.revealFile(task.file_path);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "打开目录失败");
+    }
+  };
+
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-zinc-200 px-3 py-2">
+    <div
+      className={`flex items-center gap-3 rounded-lg border border-zinc-200 px-3 py-2 ${
+        canOpen ? "cursor-pointer hover:bg-zinc-50" : ""
+      }`}
+      onDoubleClick={() => canOpen && onPlay(task)}
+    >
       <p className="min-w-0 flex-1 truncate text-sm" title={tooltip}>
         {task.error ? (
           <span className="text-red-600">{task.error}</span>
@@ -51,6 +75,16 @@ function TaskRow({ task }: { task: Task }) {
       <Badge variant={statusVariant(task.status)}>
         {STATUS_LABEL[task.status] ?? task.status}
       </Badge>
+      {canOpen && (
+        <button
+          type="button"
+          onClick={handleReveal}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="shrink-0 rounded-lg border border-zinc-200 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+        >
+          打开目录
+        </button>
+      )}
     </div>
   );
 }
@@ -64,18 +98,56 @@ export default function Home() {
   const [error, setError] = useState("");
   const [envError, setEnvError] = useState("");
   const [installing, setInstalling] = useState(false);
+  const [playingTask, setPlayingTask] = useState<Task | null>(null);
+  const [videoRatio, setVideoRatio] = useState(0);
+  const [videoSize, setVideoSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [portText, setPortText] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [history, setHistory] = useState<Task[]>([]);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const prevStatuses = useRef(new Map<number, string>());
 
-  const loadTasks = useCallback(async () => {
+  const loadHistory = useCallback(async (offset: number) => {
     try {
-      setTasks(await api.getDownloads());
+      const res = await api.getHistory(offset, HISTORY_PAGE_SIZE);
+      setHistory((prev) => (offset === 0 ? res.items : [...prev, ...res.items]));
+      setHistoryOffset(offset + res.items.length);
+      setHasMore(res.has_more);
     } catch {
       // 后端尚未就绪时忽略
     }
   }, []);
+
+  const loadTasks = useCallback(async () => {
+    try {
+      const next = await api.getDownloads();
+      let hasNewSuccess = false;
+      for (const task of next) {
+        if (
+          task.status === "success" &&
+          prevStatuses.current.get(task.id) !== "success"
+        ) {
+          hasNewSuccess = true;
+        }
+        prevStatuses.current.set(task.id, task.status);
+      }
+      setTasks(next);
+      if (hasNewSuccess) {
+        await loadHistory(0);
+      }
+    } catch {
+      // 后端尚未就绪时忽略
+    }
+  }, [loadHistory]);
 
   useEffect(() => {
     (async () => {
@@ -99,8 +171,62 @@ export default function Home() {
         }
       }
       await loadTasks();
+      await loadHistory(0);
     })();
-  }, [loadTasks]);
+  }, [loadTasks, loadHistory]);
+
+  const visibleHistory = history.filter(
+    (item) =>
+      !item.video_id || !tasks.some((task) => task.video_id === item.video_id),
+  );
+
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    await loadHistory(historyOffset);
+    setLoadingMore(false);
+  };
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+      loadMore();
+    }
+  };
+
+  const computeVideoSize = useCallback((ratio: number) => {
+    const maxWidth = window.innerWidth * 0.9;
+    const maxHeight = window.innerHeight * 0.9;
+    let width = maxWidth;
+    let height = maxWidth / ratio;
+    if (height > maxHeight) {
+      height = maxHeight;
+      width = maxHeight * ratio;
+    }
+    return { width, height };
+  }, []);
+
+  const handleLoadedMetadata = (
+    e: React.SyntheticEvent<HTMLVideoElement>,
+  ) => {
+    const video = e.currentTarget;
+    if (!video.videoWidth || !video.videoHeight) return;
+    const ratio = video.videoWidth / video.videoHeight;
+    setVideoRatio(ratio);
+    setVideoSize(computeVideoSize(ratio));
+  };
+
+  useEffect(() => {
+    setVideoRatio(0);
+    setVideoSize(null);
+  }, [playingTask]);
+
+  useEffect(() => {
+    if (!videoRatio) return;
+    const handleResize = () => setVideoSize(computeVideoSize(videoRatio));
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [videoRatio, computeVideoSize]);
 
   const hasActive = tasks.some((task) => ACTIVE_STATUSES.includes(task.status));
   useEffect(() => {
@@ -203,8 +329,29 @@ export default function Home() {
     }
   };
 
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    setSettingsError("");
+    try {
+      await api.logout();
+      setLoginPending(false);
+      const res = await api.getAuthStatus();
+      setLoggedIn(res.logged_in);
+      setLogoutConfirmOpen(false);
+      setSettingsOpen(false);
+    } catch (e) {
+      setLogoutConfirmOpen(false);
+      setSettingsError(e instanceof Error ? e.message : "退出登录失败");
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
   return (
-    <main className="flex h-screen w-full flex-col gap-4 p-6">
+    <main
+      className="flex h-screen w-full flex-col gap-4 p-6"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <header className="flex items-center justify-between gap-4">
         <h1 className="text-xl font-semibold">视频下载器</h1>
         <div className="flex items-center gap-3">
@@ -255,11 +402,39 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-        {tasks.length === 0 ? (
+      <section
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
+        onScroll={handleScroll}
+      >
+        {tasks.length === 0 && visibleHistory.length === 0 ? (
           <p className="text-sm text-zinc-500">暂无任务</p>
         ) : (
-          tasks.map((task) => <TaskRow key={task.id} task={task} />)
+          <>
+            {tasks.map((task) => (
+              <TaskRow
+                key={`task-${task.id}`}
+                task={task}
+                onPlay={setPlayingTask}
+                onError={setError}
+              />
+            ))}
+            {visibleHistory.map((item) => (
+              <TaskRow
+                key={`history-${item.id}`}
+                task={item}
+                onPlay={setPlayingTask}
+                onError={setError}
+              />
+            ))}
+            {loadingMore && (
+              <p className="py-2 text-center text-xs text-zinc-500">加载中…</p>
+            )}
+            {!hasMore && visibleHistory.length > 0 && (
+              <p className="py-2 text-center text-xs text-zinc-400">
+                已加载全部
+              </p>
+            )}
+          </>
         )}
       </section>
 
@@ -278,6 +453,21 @@ export default function Home() {
               placeholder="9080"
             />
           </label>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm">抖音账号</span>
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-xs text-zinc-500">
+                {loggedIn ? "当前已登录抖音" : "当前未登录"}
+              </span>
+              <Button
+                variant="outline"
+                onClick={() => setLogoutConfirmOpen(true)}
+                disabled={!loggedIn}
+              >
+                退出抖音号
+              </Button>
+            </div>
+          </div>
           <p className="text-xs text-zinc-500">修改后需重启应用生效。</p>
           {settingsError && <p className="text-xs text-red-600">{settingsError}</p>}
           {settingsSaved && (
@@ -287,6 +477,65 @@ export default function Home() {
             <Button onClick={handleSaveSettings}>保存</Button>
           </div>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={logoutConfirmOpen}
+        title="退出抖音号"
+        onClose={() => !loggingOut && setLogoutConfirmOpen(false)}
+      >
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-zinc-600">
+            退出后需要重新扫码登录，确定退出当前抖音号吗？
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setLogoutConfirmOpen(false)}
+              disabled={loggingOut}
+            >
+              取消
+            </Button>
+            <Button onClick={handleLogout} disabled={loggingOut}>
+              {loggingOut ? "正在退出…" : "确认退出"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={playingTask !== null}
+        onClose={() => setPlayingTask(null)}
+        bare
+        className="max-w-none"
+      >
+        {playingTask && (
+          <div
+            className={`relative overflow-hidden rounded-xl ${
+              videoSize ? "" : "h-[90vh] w-[90vw]"
+            }`}
+            style={videoSize ?? undefined}
+          >
+            <video
+              key={playingTask.file_path}
+              src={getVideoUrl(playingTask.file_path)}
+              controls
+              autoPlay
+              onLoadedMetadata={handleLoadedMetadata}
+              className={`h-full w-full bg-black ${
+                videoSize ? "opacity-100" : "opacity-0"
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setPlayingTask(null)}
+              aria-label="关闭"
+              className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-sm text-white transition-colors hover:bg-black/75"
+            >
+              ✕
+            </button>
+          </div>
+        )}
       </Dialog>
     </main>
   );

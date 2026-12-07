@@ -20,6 +20,10 @@ export async function initApiPort(): Promise<void> {
   }
 }
 
+export function getVideoUrl(filePath: string): string {
+  return `${apiBase}/downloads/video?path=${encodeURIComponent(filePath)}`;
+}
+
 export async function focusMainWindow(): Promise<void> {
   try {
     await invoke("focus_main_window");
@@ -33,6 +37,8 @@ export const api = {
     request<{ logged_in: boolean; error?: string | null }>("/auth/status"),
 
   login: () => request<{ opened: boolean }>("/auth/login", { method: "POST" }),
+
+  logout: () => request<{ success: boolean }>("/auth/logout", { method: "POST" }),
 
   installBrowser: () =>
     request<{ success: boolean }>("/browser/install", { method: "POST" }),
@@ -55,6 +61,18 @@ export const api = {
 
   openFolder: () =>
     request<{ success: boolean }>("/downloads/open_folder", { method: "POST" }),
+
+  revealFile: (filePath: string) =>
+    request<{ success: boolean }>("/downloads/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_path: filePath }),
+    }),
+
+  getHistory: (offset: number, limit: number) =>
+    request<{ items: Task[]; has_more: boolean }>(
+      `/history?offset=${offset}&limit=${limit}`,
+    ),
 
   getSettings: () => request<{ port: number }>("/settings"),
 

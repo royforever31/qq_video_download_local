@@ -5,14 +5,17 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core import history
 from core.browser import BrowserManager
 from core.config import load_port, save_port
 from core.downloader import DOWNLOAD_DIR, DownloadError, download
@@ -47,6 +50,7 @@ def _watch_parent() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     threading.Thread(target=_watch_parent, daemon=True).start()
+    threading.Thread(target=history.prune_missing, daemon=True).start()
     yield
     BrowserManager.close_all()
 
@@ -68,6 +72,15 @@ class CreateDownloadsRequest(BaseModel):
 
 class TaskIdsRequest(BaseModel):
     task_ids: list[int]
+
+
+class FileRequest(BaseModel):
+    file_path: str
+
+
+class HistoryResponse(BaseModel):
+    items: list[dict]
+    has_more: bool
 
 
 class AuthStatusResponse(BaseModel):
@@ -142,6 +155,9 @@ def _process_tasks(task_ids: list[int]) -> None:
             continue
 
         task_store.update(task_id, status="success", progress=100.0, file_path=str(filepath))
+        finished = task_store.get(task_id)
+        if finished is not None:
+            history.append(asdict(finished))
 
 
 @app.get("/api/auth/status", response_model=AuthStatusResponse)
@@ -164,6 +180,18 @@ def api_auth_login():
     except Exception as e:
         logger.exception("启动登录浏览器失败")
         raise HTTPException(status_code=500, detail=f"浏览器启动失败：{e}")
+
+
+@app.post("/api/auth/logout", response_model=SuccessResponse)
+def api_auth_logout():
+    try:
+        douyin.logout()
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail=BROWSER_MISSING_MESSAGE)
+    except Exception as e:
+        logger.exception("退出登录失败")
+        raise HTTPException(status_code=500, detail=f"退出登录失败：{e}")
+    return SuccessResponse(success=True)
 
 
 @app.post("/api/browser/install", response_model=SuccessResponse)
@@ -208,6 +236,78 @@ def api_open_folder():
     else:
         subprocess.run(["xdg-open", str(DOWNLOAD_DIR)])
     return SuccessResponse(success=True)
+
+
+def _require_local_file(file_path: str) -> str:
+    """校验文件路径在下载目录内且存在，防止越权访问。"""
+    path = os.path.abspath(file_path)
+    if not path.startswith(str(DOWNLOAD_DIR) + os.sep):
+        raise HTTPException(status_code=403, detail="只能访问下载目录内的文件")
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="视频文件已被移动或删除")
+    return path
+
+
+@app.post("/api/downloads/reveal", response_model=SuccessResponse)
+def api_reveal_file(req: FileRequest):
+    path = _require_local_file(req.file_path)
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", path])
+    elif sys.platform == "win32":
+        subprocess.run(["explorer", f"/select,{path}"])
+    else:
+        subprocess.run(["xdg-open", os.path.dirname(path)])
+    return SuccessResponse(success=True)
+
+
+@app.get("/api/downloads/video")
+def api_get_video(path: str, request: Request):
+    file_path = _require_local_file(path)
+    file_size = os.path.getsize(file_path)
+    headers = {"Accept-Ranges": "bytes", "Content-Type": "video/mp4"}
+
+    range_header = request.headers.get("range")
+    if not range_header:
+        headers["Content-Length"] = str(file_size)
+        return FileResponse(file_path, headers=headers, media_type="video/mp4")
+
+    try:
+        start, end = range_header.replace("bytes=", "").split("-")
+        start = int(start)
+        end = int(end) if end else file_size - 1
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid range header")
+
+    if start >= file_size or end >= file_size:
+        headers["Content-Range"] = f"bytes */{file_size}"
+        return Response(status_code=416, headers=headers)
+
+    chunk_size = end - start + 1
+    headers["Content-Length"] = str(chunk_size)
+    headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+    def file_iterator(offset: int, bytes_to_read: int):
+        with open(file_path, "rb") as f:
+            f.seek(offset)
+            while bytes_to_read > 0:
+                data = f.read(min(1024 * 1024, bytes_to_read))
+                if not data:
+                    break
+                bytes_to_read -= len(data)
+                yield data
+
+    return StreamingResponse(
+        file_iterator(start, chunk_size),
+        headers=headers,
+        status_code=206,
+        media_type="video/mp4",
+    )
+
+
+@app.get("/api/history", response_model=HistoryResponse)
+def api_get_history(offset: int = 0, limit: int = 50):
+    items, has_more = history.load_page(offset, limit)
+    return HistoryResponse(items=items, has_more=has_more)
 
 
 @app.get("/api/settings", response_model=SettingsResponse)

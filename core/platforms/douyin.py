@@ -161,3 +161,14 @@ def login_status() -> bool:
         return _has_session_cookie(tab)
     finally:
         tab.close()
+
+
+def logout() -> None:
+    """清除浏览器 profile 中的全部 Cookie，退出抖音登录态。"""
+    global _login_tab
+    if _login_tab is not None:
+        _login_tab.close()
+        _login_tab = None
+
+    browser = BrowserManager.current() or BrowserManager.get(headless=True)
+    browser.page.run_cdp("Storage.clearCookies")

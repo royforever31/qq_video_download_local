@@ -10,6 +10,8 @@ __pycache__/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/tsconfig.tsbuildinfo
+frontend/pnpm-workspace.yaml
 frontend/src-tauri/target/
 frontend/src-tauri/gen/
 frontend/src-tauri/video-api-server-*
