@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -28,15 +29,16 @@ BROWSER_MISSING_MESSAGE = "未检测到 Chrome 或 Edge 浏览器"
 
 
 def _watch_parent() -> None:
-    """Tauri 主进程消失时优雅退出，避免 sidecar 与 Chrome 变成孤儿进程。"""
+    """Tauri 主进程消失时优雅退出，避免 sidecar 与 Chrome 变成孤儿进程。
+
+    用 psutil.pid_exists 而非 os.kill(pid, 0)：后者在 Windows 上会真的终止目标进程。
+    """
     parent_pid = int(os.environ.get("TAURI_PID") or 0)
     if not parent_pid:
         return
     while True:
         time.sleep(PARENT_WATCH_INTERVAL)
-        try:
-            os.kill(parent_pid, 0)
-        except OSError:
+        if not psutil.pid_exists(parent_pid):
             logger.info("Tauri 主进程已退出，关闭浏览器并退出")
             BrowserManager.close_all()
             os._exit(0)
