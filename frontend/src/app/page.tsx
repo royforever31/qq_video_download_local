@@ -1,0 +1,255 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { Textarea } from "@/components/ui/textarea";
+import { api, focusMainWindow, initApiPort, type Task } from "@/lib/api";
+
+const ACTIVE_STATUSES = ["queued", "parsing", "downloading"];
+
+const STATUS_LABEL: Record<string, string> = {
+  queued: "排队中",
+  parsing: "解析中",
+  downloading: "下载中",
+  success: "已完成",
+  failed: "失败",
+};
+
+function statusVariant(status: string): "default" | "success" | "destructive" {
+  if (status === "success") return "success";
+  if (status === "failed") return "destructive";
+  return "default";
+}
+
+function TaskRow({ task }: { task: Task }) {
+  const title = task.title || task.source_url;
+  const tooltip = task.error ? `${title}\n${task.error}` : title;
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-zinc-200 px-3 py-2">
+      <p className="min-w-0 flex-1 truncate text-sm" title={tooltip}>
+        {task.error ? (
+          <span className="text-red-600">{task.error}</span>
+        ) : (
+          title
+        )}
+      </p>
+      {task.author && (
+        <span className="w-32 shrink-0 truncate text-xs text-zinc-500">
+          {task.author}
+        </span>
+      )}
+      {task.status === "downloading" && (
+        <div className="w-24 shrink-0">
+          <Progress value={task.progress} />
+        </div>
+      )}
+      <Badge variant={statusVariant(task.status)}>
+        {STATUS_LABEL[task.status] ?? task.status}
+      </Badge>
+    </div>
+  );
+}
+
+export default function Home() {
+  const [text, setText] = useState("");
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
+  const [loginPending, setLoginPending] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [portText, setPortText] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const [settingsSaved, setSettingsSaved] = useState(false);
+
+  const loadTasks = useCallback(async () => {
+    try {
+      setTasks(await api.getDownloads());
+    } catch {
+      // 后端尚未就绪时忽略
+    }
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      await initApiPort();
+      for (let attempt = 0; attempt < 30; attempt++) {
+        try {
+          setLoggedIn((await api.getAuthStatus()).logged_in);
+          break;
+        } catch {
+          if (attempt === 29) {
+            setLoggedIn(false);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
+      await loadTasks();
+    })();
+  }, [loadTasks]);
+
+  const hasActive = tasks.some((task) => ACTIVE_STATUSES.includes(task.status));
+  useEffect(() => {
+    if (!hasActive) return;
+    const timer = setInterval(loadTasks, 800);
+    return () => clearInterval(timer);
+  }, [hasActive, loadTasks]);
+
+  useEffect(() => {
+    if (!loginPending) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.getAuthStatus();
+        if (res.logged_in) {
+          setLoggedIn(true);
+          setLoginPending(false);
+          focusMainWindow();
+        }
+      } catch {
+        // 轮询失败时保持等待
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loginPending]);
+
+  const handleLogin = async () => {
+    setError("");
+    try {
+      const res = await api.login();
+      if (!res.opened) {
+        setLoggedIn(true);
+        return;
+      }
+      setLoginPending(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "登录启动失败");
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!text.trim()) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      await api.createDownloads(text);
+      setText("");
+      await loadTasks();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "提交失败");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenSettings = async () => {
+    setSettingsError("");
+    setSettingsSaved(false);
+    setSettingsOpen(true);
+    try {
+      const res = await api.getSettings();
+      setPortText(String(res.port));
+    } catch (e) {
+      setSettingsError(e instanceof Error ? e.message : "读取设置失败");
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setSettingsError("端口需为 1 - 65535 的整数");
+      return;
+    }
+    setSettingsError("");
+    try {
+      await api.updateSettings(port);
+      setSettingsSaved(true);
+    } catch (e) {
+      setSettingsError(e instanceof Error ? e.message : "保存失败");
+    }
+  };
+
+  return (
+    <main className="flex h-screen w-full flex-col gap-4 p-6">
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold">视频下载器</h1>
+        <div className="flex items-center gap-3">
+          {loggedIn === null ? (
+            <span className="text-xs text-zinc-500">检查登录状态…</span>
+          ) : loggedIn ? (
+            <Badge variant="success">已登录抖音</Badge>
+          ) : (
+            <Button onClick={handleLogin} disabled={loginPending}>
+              {loginPending ? "请在弹出的浏览器中完成登录" : "登录抖音"}
+            </Button>
+          )}
+          <Button variant="outline" onClick={handleOpenSettings}>
+            设置
+          </Button>
+        </div>
+      </header>
+
+      <section className="flex flex-col gap-3">
+        <Textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="粘贴抖音分享链接或文本，支持多条"
+          rows={4}
+        />
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        <div className="flex items-center justify-between gap-4">
+          <span className="truncate text-sm text-zinc-500">
+            下载目录：~/Downloads/VideoDownloader
+          </span>
+          <div className="flex items-center gap-3">
+            <Button variant="outline" onClick={() => api.openFolder()}>
+              打开文件夹
+            </Button>
+            <Button onClick={handleDownload} disabled={submitting || !text.trim()}>
+              {submitting ? "提交中…" : "下载"}
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <section className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+        {tasks.length === 0 ? (
+          <p className="text-sm text-zinc-500">暂无任务</p>
+        ) : (
+          tasks.map((task) => <TaskRow key={task.id} task={task} />)
+        )}
+      </section>
+
+      <Dialog
+        open={settingsOpen}
+        title="设置"
+        onClose={() => setSettingsOpen(false)}
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5 text-sm">
+            后端服务端口
+            <Input
+              value={portText}
+              onChange={(e) => setPortText(e.target.value)}
+              inputMode="numeric"
+              placeholder="9080"
+            />
+          </label>
+          <p className="text-xs text-zinc-500">修改后需重启应用生效。</p>
+          {settingsError && <p className="text-xs text-red-600">{settingsError}</p>}
+          {settingsSaved && (
+            <p className="text-xs text-emerald-700">已保存，重启应用后生效。</p>
+          )}
+          <div className="flex justify-end">
+            <Button onClick={handleSaveSettings}>保存</Button>
+          </div>
+        </div>
+      </Dialog>
+    </main>
+  );
+}

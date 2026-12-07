@@ -1,0 +1,15 @@
+.venv/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.DS_Store
+.screenshots/
+
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/src-tauri/target/
+frontend/src-tauri/gen/
+frontend/src-tauri/video-api-server-*
