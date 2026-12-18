@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,94 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, focusMainWindow, getVideoUrl, initApiPort, type Task } from "@/lib/api";
 
 const ACTIVE_STATUSES = ["queued", "parsing", "downloading"];
-const HISTORY_PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
+const HISTORY_FETCH_BATCH = 200;
+
+function formatTime(timestamp: number): string {
+  if (!timestamp) return "—";
+  const date = new Date(timestamp * 1000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function getPageNumbers(current: number, total: number): (number | "ellipsis")[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, index) => index + 1);
+  }
+  const pages = [...new Set([1, total, current - 1, current, current + 1])]
+    .filter((page) => page >= 1 && page <= total)
+    .sort((a, b) => a - b);
+  const result: (number | "ellipsis")[] = [];
+  let previous = 0;
+  for (const page of pages) {
+    if (page - previous > 1) result.push("ellipsis");
+    result.push(page);
+    previous = page;
+  }
+  return result;
+}
+
+function Pagination({
+  page,
+  totalPages,
+  total,
+  onChange,
+}: {
+  page: number;
+  totalPages: number;
+  total: number;
+  onChange: (page: number) => void;
+}) {
+  const pages = getPageNumbers(page, totalPages);
+  const buttonClass =
+    "flex h-7 min-w-7 items-center justify-center rounded-md border px-2 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-3 pt-1">
+      <span className="text-xs text-zinc-500">
+        共 {total} 条，每页 {PAGE_SIZE} 条
+      </span>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          className={`${buttonClass} border-zinc-200 text-zinc-700 hover:bg-zinc-50`}
+          disabled={page <= 1}
+          onClick={() => onChange(page - 1)}
+        >
+          上一页
+        </button>
+        {pages.map((item, index) =>
+          item === "ellipsis" ? (
+            <span key={`ellipsis-${index}`} className="px-1 text-xs text-zinc-400">
+              …
+            </span>
+          ) : (
+            <button
+              key={item}
+              type="button"
+              className={`${buttonClass} ${
+                item === page
+                  ? "border-zinc-900 bg-zinc-900 text-white"
+                  : "border-zinc-200 text-zinc-700 hover:bg-zinc-50"
+              }`}
+              onClick={() => onChange(item)}
+            >
+              {item}
+            </button>
+          ),
+        )}
+        <button
+          type="button"
+          className={`${buttonClass} border-zinc-200 text-zinc-700 hover:bg-zinc-50`}
+          disabled={page >= totalPages}
+          onClick={() => onChange(page + 1)}
+        >
+          下一页
+        </button>
+      </div>
+    </div>
+  );
+}
 
 const STATUS_LABEL: Record<string, string> = {
   queued: "排队中",
@@ -55,6 +142,9 @@ function TaskRow({
       }`}
       onDoubleClick={() => canOpen && onPlay(task)}
     >
+      <span className="w-32 shrink-0 truncate text-xs text-zinc-500 tabular-nums">
+        {formatTime(task.created_at)}
+      </span>
       <p className="min-w-0 flex-1 truncate text-sm" title={tooltip}>
         {task.error ? (
           <span className="text-red-600">{task.error}</span>
@@ -114,17 +204,20 @@ export default function Home() {
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [history, setHistory] = useState<Task[]>([]);
-  const [historyOffset, setHistoryOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [page, setPage] = useState(1);
   const prevStatuses = useRef(new Map<number, string>());
 
-  const loadHistory = useCallback(async (offset: number) => {
+  const loadHistory = useCallback(async () => {
     try {
-      const res = await api.getHistory(offset, HISTORY_PAGE_SIZE);
-      setHistory((prev) => (offset === 0 ? res.items : [...prev, ...res.items]));
-      setHistoryOffset(offset + res.items.length);
-      setHasMore(res.has_more);
+      const items: Task[] = [];
+      let offset = 0;
+      while (true) {
+        const res = await api.getHistory(offset, HISTORY_FETCH_BATCH);
+        items.push(...res.items);
+        if (!res.has_more) break;
+        offset += res.items.length;
+      }
+      setHistory(items);
     } catch {
       // 后端尚未就绪时忽略
     }
@@ -145,7 +238,7 @@ export default function Home() {
       }
       setTasks(next);
       if (hasNewSuccess) {
-        await loadHistory(0);
+        await loadHistory();
       }
     } catch {
       // 后端尚未就绪时忽略
@@ -174,28 +267,36 @@ export default function Home() {
         }
       }
       await loadTasks();
-      await loadHistory(0);
+      await loadHistory();
     })();
   }, [loadTasks, loadHistory]);
 
-  const visibleHistory = history.filter(
-    (item) =>
-      !item.video_id || !tasks.some((task) => task.video_id === item.video_id),
+  const records = useMemo(() => {
+    const taskVideoIds = new Set(
+      tasks.map((task) => task.video_id).filter(Boolean),
+    );
+    const historyOnly = history.filter(
+      (item) => !item.video_id || !taskVideoIds.has(item.video_id),
+    );
+    return [
+      ...tasks.map((task) => ({ ...task, rowKey: `task-${task.id}` })),
+      ...historyOnly.map((item) => ({
+        ...item,
+        rowKey: `history-${item.id}-${item.created_at}`,
+      })),
+    ].sort((a, b) => b.created_at - a.created_at);
+  }, [tasks, history]);
+
+  const totalPages = Math.max(1, Math.ceil(records.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageRecords = records.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE,
   );
 
-  const loadMore = async () => {
-    if (loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    await loadHistory(historyOffset);
-    setLoadingMore(false);
-  };
-
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
-      loadMore();
-    }
-  };
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
 
   const computeVideoSize = useCallback((ratio: number) => {
     const maxWidth = window.innerWidth * 0.9;
@@ -297,6 +398,7 @@ export default function Home() {
     try {
       await api.createDownloads(text);
       setText("");
+      setPage(1);
       await loadTasks();
     } catch (e) {
       setError(e instanceof Error ? e.message : "提交失败");
@@ -411,38 +513,27 @@ export default function Home() {
         </div>
       </section>
 
-      <section
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
-        onScroll={handleScroll}
-      >
-        {tasks.length === 0 && visibleHistory.length === 0 ? (
+      <section className="flex min-h-0 flex-1 flex-col gap-2">
+        {records.length === 0 ? (
           <p className="text-sm text-zinc-500">暂无任务</p>
         ) : (
           <>
-            {tasks.map((task) => (
-              <TaskRow
-                key={`task-${task.id}`}
-                task={task}
-                onPlay={setPlayingTask}
-                onError={setError}
-              />
-            ))}
-            {visibleHistory.map((item) => (
-              <TaskRow
-                key={`history-${item.id}`}
-                task={item}
-                onPlay={setPlayingTask}
-                onError={setError}
-              />
-            ))}
-            {loadingMore && (
-              <p className="py-2 text-center text-xs text-zinc-500">加载中…</p>
-            )}
-            {!hasMore && visibleHistory.length > 0 && (
-              <p className="py-2 text-center text-xs text-zinc-400">
-                已加载全部
-              </p>
-            )}
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+              {pageRecords.map((record) => (
+                <TaskRow
+                  key={record.rowKey}
+                  task={record}
+                  onPlay={setPlayingTask}
+                  onError={setError}
+                />
+              ))}
+            </div>
+            <Pagination
+              page={currentPage}
+              totalPages={totalPages}
+              total={records.length}
+              onChange={setPage}
+            />
           </>
         )}
       </section>
