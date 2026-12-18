@@ -95,6 +95,8 @@ def _to_media_info(detail: dict) -> MediaInfo | None:
         author=(detail.get("author") or {}).get("nickname") or "",
         play_url=play_url,
         referer=REFERER,
+        width=int(video.get("width") or 0),
+        height=int(video.get("height") or 0),
     )
 
 

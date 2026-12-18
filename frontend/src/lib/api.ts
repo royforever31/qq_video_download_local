@@ -95,5 +95,7 @@ export type Task = {
   progress: number;
   error: string;
   file_path: string;
+  width?: number;
+  height?: number;
   created_at: number;
 };

@@ -11,3 +11,5 @@ class MediaInfo:
     author: str
     play_url: str
     referer: str
+    width: int = 0
+    height: int = 0

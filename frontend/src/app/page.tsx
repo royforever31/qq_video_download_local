@@ -67,6 +67,9 @@ function TaskRow({
           {task.author}
         </span>
       )}
+      <span className="w-24 shrink-0 truncate text-xs text-zinc-500 tabular-nums">
+        {task.width && task.height ? `${task.width}×${task.height}` : "—"}
+      </span>
       {task.status === "downloading" && (
         <div className="w-24 shrink-0">
           <Progress value={task.progress} />
@@ -329,6 +332,12 @@ export default function Home() {
     }
   };
 
+  const handleContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("textarea, input")) return;
+    e.preventDefault();
+  };
+
   const handleLogout = async () => {
     setLoggingOut(true);
     setSettingsError("");
@@ -350,7 +359,7 @@ export default function Home() {
   return (
     <main
       className="flex h-screen w-full flex-col gap-4 p-6"
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={handleContextMenu}
     >
       <header className="flex items-center justify-between gap-4">
         <h1 className="text-xl font-semibold">视频下载器</h1>

@@ -140,6 +140,8 @@ def _process_tasks(task_ids: list[int]) -> None:
             video_id=media.video_id,
             title=media.title,
             author=media.author,
+            width=media.width,
+            height=media.height,
         )
         try:
             filepath = download(
@@ -226,13 +228,54 @@ def api_delete_downloads(req: TaskIdsRequest):
     return SuccessResponse(success=True)
 
 
+def _focus_windows_explorer(folder_name: str) -> None:
+    """把目标文件夹的资源管理器窗口提到最前。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def enum_proc(hwnd, _lparam):
+        class_buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, class_buf, len(class_buf))
+        if class_buf.value != "CabinetWClass":
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length:
+            title_buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, title_buf, length + 1)
+            if title_buf.value == folder_name:
+                found.append(hwnd)
+        return True
+
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        found.clear()
+        user32.EnumWindows(enum_proc, 0)
+        if found:
+            hwnd = found[0]
+            user32.ShowWindow(hwnd, 9)
+            user32.SetWindowPos(
+                hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002
+            )
+            user32.SetWindowPos(
+                hwnd, wintypes.HWND(-2), 0, 0, 0, 0, 0x0001 | 0x0002
+            )
+            user32.SetForegroundWindow(hwnd)
+            return
+        time.sleep(0.05)
+
+
 @app.post("/api/downloads/open_folder", response_model=SuccessResponse)
 def api_open_folder():
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         subprocess.run(["open", str(DOWNLOAD_DIR)])
     elif sys.platform == "win32":
-        os.startfile(str(DOWNLOAD_DIR))
+        subprocess.Popen(["explorer.exe", str(DOWNLOAD_DIR)])
+        _focus_windows_explorer(DOWNLOAD_DIR.name)
     else:
         subprocess.run(["xdg-open", str(DOWNLOAD_DIR)])
     return SuccessResponse(success=True)
@@ -254,7 +297,8 @@ def api_reveal_file(req: FileRequest):
     if sys.platform == "darwin":
         subprocess.run(["open", "-R", path])
     elif sys.platform == "win32":
-        subprocess.run(["explorer", f"/select,{path}"])
+        subprocess.Popen(["explorer.exe", f"/select,{path}"])
+        _focus_windows_explorer(DOWNLOAD_DIR.name)
     else:
         subprocess.run(["xdg-open", os.path.dirname(path)])
     return SuccessResponse(success=True)

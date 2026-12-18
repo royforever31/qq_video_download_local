@@ -15,6 +15,8 @@ class Task:
     progress: float = 0.0
     error: str = ""
     file_path: str = ""
+    width: int = 0
+    height: int = 0
     created_at: float = field(default_factory=time.time)
 
 
