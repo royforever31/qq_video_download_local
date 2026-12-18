@@ -4,9 +4,9 @@ from typing import Callable
 
 import requests
 
+from core.config import load_download_dir
 from core.models import MediaInfo
 
-DOWNLOAD_DIR = Path.home() / "Downloads" / "VideoDownloader"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -24,10 +24,10 @@ def sanitize_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "", str(name or "")).strip()
 
 
-def _build_filepath(media: MediaInfo) -> Path:
+def _build_filepath(media: MediaInfo, download_dir: Path) -> Path:
     author = sanitize_filename(media.author)[:MAX_NAME_LENGTH] or "Unknown_Author"
     title = sanitize_filename(media.title)[:MAX_NAME_LENGTH] or "Unknown_Title"
-    return DOWNLOAD_DIR / f"{author}_{title}_{media.video_id}.mp4"
+    return download_dir / f"{author}_{title}_{media.video_id}.mp4"
 
 
 def _http_error_message(error: requests.exceptions.HTTPError) -> str:
@@ -42,8 +42,9 @@ def _http_error_message(error: requests.exceptions.HTTPError) -> str:
 
 
 def download(media: MediaInfo, on_progress: Callable[[float], None]) -> Path:
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    filepath = _build_filepath(media)
+    download_dir = load_download_dir()
+    download_dir.mkdir(parents=True, exist_ok=True)
+    filepath = _build_filepath(media, download_dir)
     headers = {"User-Agent": USER_AGENT, "Referer": media.referer}
 
     try:

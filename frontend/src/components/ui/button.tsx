@@ -5,14 +5,25 @@ const VARIANTS = {
   outline: "border border-zinc-200 bg-white text-zinc-900 hover:bg-zinc-50",
 } as const;
 
+const SIZES = {
+  default: "h-9 px-4 text-sm",
+  lg: "h-11 min-w-28 shrink-0 px-8 text-base",
+} as const;
+
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: keyof typeof VARIANTS;
+  size?: keyof typeof SIZES;
 };
 
-export function Button({ variant = "default", className = "", ...props }: ButtonProps) {
+export function Button({
+  variant = "default",
+  size = "default",
+  className = "",
+  ...props
+}: ButtonProps) {
   return (
     <button
-      className={`inline-flex h-9 items-center justify-center rounded-lg px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
       {...props}
     />
   );

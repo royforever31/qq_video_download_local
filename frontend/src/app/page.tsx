@@ -8,7 +8,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
-import { api, focusMainWindow, getVideoUrl, initApiPort, type Task } from "@/lib/api";
+import { api, chooseDownloadDir, focusMainWindow, getVideoUrl, initApiPort, type Task } from "@/lib/api";
 
 const ACTIVE_STATUSES = ["queued", "parsing", "downloading"];
 const PAGE_SIZE = 20;
@@ -199,6 +199,8 @@ export default function Home() {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [portText, setPortText] = useState("");
+  const [downloadDir, setDownloadDir] = useState("");
+  const [downloadDirText, setDownloadDirText] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -250,7 +252,11 @@ export default function Home() {
       await initApiPort();
       for (let attempt = 0; attempt < 30; attempt++) {
         try {
-          const res = await api.getAuthStatus();
+          const [settings, res] = await Promise.all([
+            api.getSettings(),
+            api.getAuthStatus(),
+          ]);
+          setDownloadDir(settings.download_dir);
           if (res.error) {
             setEnvError(res.error);
             setLoggedIn(false);
@@ -414,8 +420,19 @@ export default function Home() {
     try {
       const res = await api.getSettings();
       setPortText(String(res.port));
+      setDownloadDirText(res.download_dir);
     } catch (e) {
       setSettingsError(e instanceof Error ? e.message : "读取设置失败");
+    }
+  };
+
+  const handleChooseDownloadDir = async () => {
+    setSettingsError("");
+    try {
+      const selected = await chooseDownloadDir(downloadDirText || undefined);
+      if (selected) setDownloadDirText(selected);
+    } catch {
+      setSettingsError("选择文件夹失败，请手动输入路径");
     }
   };
 
@@ -425,9 +442,16 @@ export default function Home() {
       setSettingsError("端口需为 1 - 65535 的整数");
       return;
     }
+    const dir = downloadDirText.trim();
+    if (!dir) {
+      setSettingsError("请填写下载目录");
+      return;
+    }
     setSettingsError("");
     try {
-      await api.updateSettings(port);
+      const res = await api.updateSettings(port, dir);
+      setDownloadDir(res.download_dir);
+      setDownloadDirText(res.download_dir);
       setSettingsSaved(true);
     } catch (e) {
       setSettingsError(e instanceof Error ? e.message : "保存失败");
@@ -499,17 +523,16 @@ export default function Home() {
         />
         {error && <p className="text-sm text-red-600">{error}</p>}
         <div className="flex items-center justify-between gap-4">
-          <span className="truncate text-sm text-zinc-500">
-            下载目录：~/Downloads/VideoDownloader
+          <span className="truncate text-sm text-zinc-500" title={downloadDir}>
+            下载目录：{downloadDir || "加载中…"}
           </span>
-          <div className="flex items-center gap-3">
-            <Button variant="outline" onClick={() => api.openFolder()}>
-              打开文件夹
-            </Button>
-            <Button onClick={handleDownload} disabled={submitting || !text.trim()}>
-              {submitting ? "提交中…" : "下载"}
-            </Button>
-          </div>
+          <Button
+            size="lg"
+            onClick={handleDownload}
+            disabled={submitting || !text.trim()}
+          >
+            {submitting ? "提交中…" : "下载"}
+          </Button>
         </div>
       </section>
 
@@ -542,6 +565,7 @@ export default function Home() {
         open={settingsOpen}
         title="设置"
         onClose={() => setSettingsOpen(false)}
+        className="max-w-md"
       >
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1.5 text-sm">
@@ -552,6 +576,23 @@ export default function Home() {
               inputMode="numeric"
               placeholder="9080"
             />
+          </label>
+          <label className="flex flex-col gap-1.5 text-sm">
+            下载目录
+            <div className="flex gap-2">
+              <Input
+                value={downloadDirText}
+                onChange={(e) => setDownloadDirText(e.target.value)}
+                placeholder="~/Downloads/VideoDownloader"
+              />
+              <Button
+                variant="outline"
+                onClick={handleChooseDownloadDir}
+                className="shrink-0"
+              >
+                选择文件夹
+              </Button>
+            </div>
           </label>
           <div className="flex flex-col gap-1.5">
             <span className="text-sm">抖音账号</span>
@@ -568,10 +609,14 @@ export default function Home() {
               </Button>
             </div>
           </div>
-          <p className="text-xs text-zinc-500">修改后需重启应用生效。</p>
+          <p className="text-xs text-zinc-500">
+            端口修改后需重启应用生效；下载目录保存后立即生效。
+          </p>
           {settingsError && <p className="text-xs text-red-600">{settingsError}</p>}
           {settingsSaved && (
-            <p className="text-xs text-emerald-700">已保存，重启应用后生效。</p>
+            <p className="text-xs text-emerald-700">
+              已保存（下载目录立即生效，端口重启应用后生效）。
+            </p>
           )}
           <div className="flex justify-end">
             <Button onClick={handleSaveSettings}>保存</Button>

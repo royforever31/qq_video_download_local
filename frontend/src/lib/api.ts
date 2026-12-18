@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 
 let apiBase = "http://127.0.0.1:9080/api";
 
@@ -32,6 +33,19 @@ export async function focusMainWindow(): Promise<void> {
   }
 }
 
+export async function chooseDownloadDir(
+  defaultPath?: string,
+): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "选择下载目录",
+    defaultPath: defaultPath || undefined,
+  });
+  if (Array.isArray(selected)) return selected[0] ?? null;
+  return selected;
+}
+
 export const api = {
   getAuthStatus: () =>
     request<{ logged_in: boolean; error?: string | null }>("/auth/status"),
@@ -59,9 +73,6 @@ export const api = {
       body: JSON.stringify({ task_ids: taskIds }),
     }),
 
-  openFolder: () =>
-    request<{ success: boolean }>("/downloads/open_folder", { method: "POST" }),
-
   revealFile: (filePath: string) =>
     request<{ success: boolean }>("/downloads/reveal", {
       method: "POST",
@@ -74,13 +85,14 @@ export const api = {
       `/history?offset=${offset}&limit=${limit}`,
     ),
 
-  getSettings: () => request<{ port: number }>("/settings"),
+  getSettings: () =>
+    request<{ port: number; download_dir: string }>("/settings"),
 
-  updateSettings: (port: number) =>
-    request<{ success: boolean }>("/settings", {
+  updateSettings: (port: number, downloadDir: string) =>
+    request<{ port: number; download_dir: string }>("/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ port }),
+      body: JSON.stringify({ port, download_dir: downloadDir }),
     }),
 };
 

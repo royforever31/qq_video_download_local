@@ -6,6 +6,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,8 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import history
 from core.browser import BrowserManager
-from core.config import load_port, save_port
-from core.downloader import DOWNLOAD_DIR, DownloadError, download
+from core.config import load_download_dir, load_port, save_settings
+from core.downloader import DownloadError, download
 from core.installer import InstallError, install_chrome
 from core.platforms import UnsupportedPlatformError, extract_urls, find_platform
 from core.platforms import douyin
@@ -102,10 +103,12 @@ class SuccessResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     port: int
+    download_dir: str
 
 
 class SettingsUpdate(BaseModel):
     port: int = Field(ge=1, le=65535)
+    download_dir: str
 
 
 def _process_tasks(task_ids: list[int]) -> None:
@@ -268,24 +271,18 @@ def _focus_windows_explorer(folder_name: str) -> None:
         time.sleep(0.05)
 
 
-@app.post("/api/downloads/open_folder", response_model=SuccessResponse)
-def api_open_folder():
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "darwin":
-        subprocess.run(["open", str(DOWNLOAD_DIR)])
-    elif sys.platform == "win32":
-        subprocess.Popen(["explorer.exe", str(DOWNLOAD_DIR)])
-        _focus_windows_explorer(DOWNLOAD_DIR.name)
-    else:
-        subprocess.run(["xdg-open", str(DOWNLOAD_DIR)])
-    return SuccessResponse(success=True)
-
-
 def _require_local_file(file_path: str) -> str:
-    """校验文件路径在下载目录内且存在，防止越权访问。"""
+    """校验文件在下载目录内或为历史记录文件，防止越权访问。"""
     path = os.path.abspath(file_path)
-    if not path.startswith(str(DOWNLOAD_DIR) + os.sep):
-        raise HTTPException(status_code=403, detail="只能访问下载目录内的文件")
+    download_dir = os.path.abspath(load_download_dir())
+    if not path.startswith(download_dir + os.sep):
+        history_paths = {
+            os.path.abspath(item["file_path"])
+            for item in history.load_all()
+            if item.get("file_path")
+        }
+        if path not in history_paths:
+            raise HTTPException(status_code=403, detail="只能访问下载目录内的文件")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="视频文件已被移动或删除")
     return path
@@ -298,7 +295,7 @@ def api_reveal_file(req: FileRequest):
         subprocess.run(["open", "-R", path])
     elif sys.platform == "win32":
         subprocess.Popen(["explorer.exe", f"/select,{path}"])
-        _focus_windows_explorer(DOWNLOAD_DIR.name)
+        _focus_windows_explorer(os.path.basename(os.path.dirname(path)))
     else:
         subprocess.run(["xdg-open", os.path.dirname(path)])
     return SuccessResponse(success=True)
@@ -356,13 +353,25 @@ def api_get_history(offset: int = 0, limit: int = 50):
 
 @app.get("/api/settings", response_model=SettingsResponse)
 def api_get_settings():
-    return SettingsResponse(port=load_port())
+    return SettingsResponse(
+        port=load_port(), download_dir=str(load_download_dir())
+    )
 
 
-@app.put("/api/settings", response_model=SuccessResponse)
+@app.put("/api/settings", response_model=SettingsResponse)
 def api_update_settings(req: SettingsUpdate):
-    save_port(req.port)
-    return SuccessResponse(success=True)
+    raw_dir = req.download_dir.strip()
+    if not raw_dir:
+        raise HTTPException(status_code=400, detail="下载目录不能为空")
+    try:
+        download_dir = Path(os.path.expanduser(raw_dir)).resolve()
+        download_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise HTTPException(status_code=400, detail=f"无法使用该下载目录：{e}") from e
+    if not download_dir.is_dir():
+        raise HTTPException(status_code=400, detail="下载目录不是文件夹")
+    save_settings(req.port, download_dir)
+    return SettingsResponse(port=req.port, download_dir=str(download_dir))
 
 
 if __name__ == "__main__":
